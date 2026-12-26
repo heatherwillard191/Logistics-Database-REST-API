@@ -300,5 +300,121 @@ router.post('/shipments', async (req, res) => {
         }
     }
 });
+router.patch('/shipments/:id/status', async (req, res) => {
+
+    const shipmentId = Number(req.params.id);
+    const { status, location, notes } = req.body || {};
+
+    const transitions = {
+        pending: ['packed', 'cancelled'],
+        packed: ['in_transit', 'cancelled'],
+        in_transit: ['delivered'],
+        delivered: [],
+        cancelled: []
+    };
+
+    if (
+        !Number.isInteger(shipmentId) ||
+        shipmentId < 1 ||
+        shipmentId > 2147483647
+    ) {
+        return res.status(400).json({
+            error: 'Invalid shipment ID'
+        });
+    }
+
+    if (
+        typeof status !== 'string' ||
+        !Object.hasOwn(transitions, status)
+    ) {
+        return res.status(400).json({
+            error: 'Invalid shipment status'
+        });
+    }
+
+    if (
+        (location != null &&
+            (typeof location !== 'string' || location.length > 250)) ||
+        (notes != null &&
+            (typeof notes !== 'string' || notes.length > 1000))
+    ) {
+        return res.status(400).json({
+            error: 'Invalid tracking information'
+        });
+    }
+
+    let client;
+
+    try {
+        client = await pool.connect();
+
+        await client.query('BEGIN');
+
+        const current = await client.query(
+            `SELECT status FROM shipments
+             WHERE shipment_id = $1
+             FOR UPDATE`,
+            [shipmentId]
+        );
+
+        if (current.rows.length === 0) {
+            await client.query('ROLLBACK');
+
+            return res.status(404).json({
+                error: 'Shipment not found'
+            });
+        }
+
+        const currentStatus = current.rows[0].status;
+
+        if (!transitions[currentStatus].includes(status)) {
+            await client.query('ROLLBACK');
+
+            return res.status(409).json({
+                error: `Cannot change status from ${currentStatus} to ${status}`
+            });
+        }
+
+        const updated = await client.query(
+            `UPDATE shipments
+             SET status = $1,
+                 updated_at = NOW()
+             WHERE shipment_id = $2
+             RETURNING *`,
+            [status, shipmentId]
+        );
+
+        await client.query(
+            `INSERT INTO tracking_events
+             (shipment_id, status, location, notes)
+             VALUES ($1, $2, $3, $4)`,
+            [shipmentId, status, location || null, notes || null]
+        );
+
+        await client.query('COMMIT');
+
+        res.json({
+            message: 'Shipment status updated successfully',
+            shipment: updated.rows[0]
+        });
+
+    } catch (error) {
+
+        if (client) {
+            await client.query('ROLLBACK').catch(console.error);
+        }
+
+        console.error(error.message);
+
+        res.status(500).json({
+            error: 'Unable to update shipment'
+        });
+
+    } finally {
+        if (client) {
+            client.release();
+        }
+    }
+});
 export default router;
 
