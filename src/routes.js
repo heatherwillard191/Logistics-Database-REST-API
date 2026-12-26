@@ -416,5 +416,159 @@ router.patch('/shipments/:id/status', async (req, res) => {
         }
     }
 });
+router.put('/inventory/:warehouseId/:productId', async (req, res) => {
+
+    const warehouseId = Number(req.params.warehouseId);
+    const productId = Number(req.params.productId);
+    const { quantity } = req.body || {};
+
+    if (
+        !Number.isInteger(warehouseId) ||
+        warehouseId < 1 ||
+        warehouseId > 2147483647 ||
+        !Number.isInteger(productId) ||
+        productId < 1 ||
+        productId > 2147483647 ||
+        !Number.isInteger(quantity) ||
+        quantity < 0 ||
+        quantity > 2147483647
+    ) {
+        return res.status(400).json({
+            error: 'Invalid inventory information'
+        });
+    }
+
+    try {
+        const result = await pool.query(
+            `INSERT INTO inventory
+             (warehouse_id, product_id, quantity)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (warehouse_id, product_id)
+             DO UPDATE SET
+                 quantity = EXCLUDED.quantity,
+                 updated_at = NOW()
+             RETURNING *`,
+            [warehouseId, productId, quantity]
+        );
+
+        res.json({
+            message: 'Inventory updated successfully',
+            inventory: result.rows[0]
+        });
+
+    } catch (error) {
+
+        console.error(error.message);
+
+        if (error.code === '23503') {
+            return res.status(422).json({
+                error: 'Warehouse or product does not exist'
+            });
+        }
+
+        res.status(500).json({
+            error: 'Unable to update inventory'
+        });
+    }
+});
+// Shipment status report
+router.get('/reports/shipment-status', async (req, res) => {
+    try {
+        const result = await pool.query(`
+            SELECT status,
+                   COUNT(*)::INTEGER AS shipment_count
+            FROM shipments
+            GROUP BY status
+            ORDER BY status
+        `);
+
+        res.json(result.rows);
+    } catch (error) {
+        console.error(error.message);
+        res.status(500).json({
+            error: 'Unable to retrieve shipment report'
+        });
+    }
+});
+
+// Low inventory report
+router.get('/reports/low-stock', async (req, res) => {
+    try {
+        const result = await pool.query(`
+            SELECT w.code AS warehouse,
+                   p.sku,
+                   p.name AS product,
+                   i.quantity
+            FROM inventory i
+            JOIN warehouses w USING (warehouse_id)
+            JOIN products p USING (product_id)
+            WHERE i.quantity <= 20
+            ORDER BY i.quantity
+        `);
+
+        res.json(result.rows);
+    } catch (error) {
+        console.error(error.message);
+        res.status(500).json({
+            error: 'Unable to retrieve low-stock report'
+        });
+    }
+});
+
+// Carrier performance report
+router.get('/reports/carrier-performance', async (req, res) => {
+    try {
+        const result = await pool.query(`
+            SELECT ca.name AS carrier,
+                   COUNT(s.shipment_id)::INTEGER AS total_shipments,
+                   COUNT(s.shipment_id) FILTER (
+                       WHERE s.status = 'delivered'
+                   )::INTEGER AS delivered_shipments,
+                   ROUND(
+                       100.0 * COUNT(s.shipment_id) FILTER (
+                           WHERE s.status = 'delivered'
+                       ) / NULLIF(COUNT(s.shipment_id), 0),
+                       2
+                   ) AS delivered_percentage
+            FROM carriers ca
+            LEFT JOIN shipments s
+                ON ca.carrier_id = s.carrier_id
+                AND s.status <> 'cancelled'
+            GROUP BY ca.carrier_id, ca.name
+            ORDER BY delivered_percentage DESC NULLS LAST
+        `);
+
+        res.json(result.rows);
+    } catch (error) {
+        console.error(error.message);
+        res.status(500).json({
+            error: 'Unable to retrieve carrier report'
+        });
+    }
+});
+
+// Outstanding shipments report
+router.get('/reports/outstanding-shipments', async (req, res) => {
+    try {
+        const result = await pool.query(`
+            SELECT tracking_number,
+                   customer_name,
+                   warehouse_code,
+                   destination,
+                   status,
+                   total_units
+            FROM shipment_summary
+            WHERE status NOT IN ('delivered', 'cancelled')
+            ORDER BY created_at
+        `);
+
+        res.json(result.rows);
+    } catch (error) {
+        console.error(error.message);
+        res.status(500).json({
+            error: 'Unable to retrieve outstanding shipments'
+        });
+    }
+});
 export default router;
 
