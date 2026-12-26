@@ -1,5 +1,6 @@
 import express from 'express';
 import pool from './db.js';
+import { randomUUID } from 'node:crypto';
 
 const router = express.Router();
 
@@ -176,6 +177,127 @@ router.get('/tracking/:trackingNumber', async (req, res) => {
         res.status(500).json({
             error: 'Unable to retrieve tracking information'
         });
+    }
+});
+router.post('/shipments', async (req, res) => {
+
+    const {
+        customer_id,
+        warehouse_id,
+        carrier_id,
+        destination,
+        items
+    } = req.body || {};
+
+    const validId = value =>
+        Number.isInteger(value) &&
+        value > 0 &&
+        value <= 2147483647;
+
+    if (
+        !validId(customer_id) ||
+        !validId(warehouse_id) ||
+        !validId(carrier_id) ||
+        typeof destination !== 'string' ||
+        !destination.trim() ||
+        destination.length > 500 ||
+        !Array.isArray(items) ||
+        items.length === 0 ||
+        items.length > 100
+    ) {
+        return res.status(400).json({
+            error: 'Invalid or missing shipment information'
+        });
+    }
+
+    if (items.some(item =>
+        !item ||
+        !validId(item.product_id) ||
+        !validId(item.quantity)
+    )) {
+        return res.status(400).json({
+            error: 'Invalid shipment items'
+        });
+    }
+
+    if (new Set(items.map(item => item.product_id)).size !== items.length) {
+        return res.status(400).json({
+            error: 'Duplicate products are not allowed'
+        });
+    }
+
+    let client;
+
+    try {
+        client = await pool.connect();
+
+        await client.query('BEGIN');
+
+        const trackingNumber = 'LGT-' + randomUUID().toUpperCase();
+
+        const shipment = await client.query(
+            `INSERT INTO shipments
+            (tracking_number, customer_id, warehouse_id,
+             carrier_id, destination)
+            VALUES ($1, $2, $3, $4, $5)
+            RETURNING *`,
+            [
+                trackingNumber,
+                customer_id,
+                warehouse_id,
+                carrier_id,
+                destination.trim()
+            ]
+        );
+
+        const shipmentId = shipment.rows[0].shipment_id;
+
+        for (const item of items) {
+            await client.query(
+                `INSERT INTO shipment_items
+                (shipment_id, product_id, quantity)
+                VALUES ($1, $2, $3)`,
+                [shipmentId, item.product_id, item.quantity]
+            );
+        }
+
+        await client.query(
+            `INSERT INTO tracking_events
+            (shipment_id, status, notes)
+            VALUES ($1, 'pending', 'Shipment created')`,
+            [shipmentId]
+        );
+
+        await client.query('COMMIT');
+
+        res.status(201).json({
+            message: 'Shipment created successfully',
+            shipment: shipment.rows[0],
+            items
+        });
+
+    } catch (error) {
+
+        if (client) {
+            await client.query('ROLLBACK').catch(console.error);
+        }
+
+        console.error(error.message);
+
+        if (error.code === '23503') {
+            return res.status(422).json({
+                error: 'Referenced record does not exist'
+            });
+        }
+
+        res.status(500).json({
+            error: 'Unable to create shipment'
+        });
+
+    } finally {
+        if (client) {
+            client.release();
+        }
     }
 });
 export default router;
