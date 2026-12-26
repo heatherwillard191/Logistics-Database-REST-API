@@ -106,6 +106,77 @@ router.get('/shipments', async (req, res) => {
         });
     }
 });
+router.get('/shipments/:id', async (req, res) => {
+    try {
+        const id = Number(req.params.id);
 
+        if (!Number.isInteger(id) || id < 1 || id > 2147483647) {
+            return res.status(400).json({
+                error: 'Invalid shipment ID'
+            });
+        }
+
+        const result = await pool.query(
+            'SELECT * FROM shipment_summary WHERE shipment_id = $1',
+            [id]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Shipment not found'
+            });
+        }
+
+        res.json(result.rows[0]);
+
+    } catch (error) {
+        console.error(error.message);
+
+        res.status(500).json({
+            error: 'Unable to retrieve shipment'
+        });
+    }
+});
+router.get('/tracking/:trackingNumber', async (req, res) => {
+    try {
+        const trackingNumber = req.params.trackingNumber.toUpperCase();
+
+        const shipment = await pool.query(
+            `SELECT shipment_id, tracking_number, status
+             FROM shipments
+             WHERE tracking_number = $1`,
+            [trackingNumber]
+        );
+
+        if (shipment.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Tracking number not found'
+            });
+        }
+
+        const record = shipment.rows[0];
+
+        const events = await pool.query(
+            `SELECT status, location, event_at
+             FROM tracking_events
+             WHERE shipment_id = $1
+             ORDER BY event_at, event_id`,
+            [record.shipment_id]
+        );
+
+        res.json({
+            tracking_number: record.tracking_number,
+            status: record.status,
+            events: events.rows
+        });
+
+    } catch (error) {
+        console.error(error.message);
+
+        res.status(500).json({
+            error: 'Unable to retrieve tracking information'
+        });
+    }
+});
 export default router;
 
